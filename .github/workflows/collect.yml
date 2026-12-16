@@ -3,7 +3,8 @@ name: Collect autograph events
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 * * * *'
+    # Two off-peak trigger opportunities; the freshness guard keeps collection roughly hourly.
+    - cron: '17,47 * * * *'
   push:
     branches: ['main']
     paths:
@@ -40,8 +41,7 @@ on:
       - 'requirements.txt'
       - '.github/workflows/collect.yml'
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: sign-checker-collect
@@ -49,12 +49,18 @@ concurrency:
 
 jobs:
   collect:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.commit.outputs.publish }}
     runs-on: ubuntu-latest
     timeout-minutes: 58
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
       - name: Setup Python
@@ -62,24 +68,54 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Check feed freshness
+        id: freshness
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          refresh = True
+          if os.environ['EVENT_NAME'] == 'schedule':
+              try:
+                  stamp = json.loads(Path('data/items.json').read_text(encoding='utf-8'))['generated_at']
+                  age = (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds()
+                  refresh = not (0 <= age < 50 * 60)
+              except (OSError, ValueError, KeyError, TypeError):
+                  pass  # Missing, malformed or timezone-less feed must be refreshed.
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              print(f'collect={str(refresh).lower()}', file=out)
+          PY
+
       - name: Install dependencies
+        if: steps.freshness.outputs.collect == 'true'
         run: pip install -r requirements.txt
 
       - name: Test auction parser
+        if: steps.freshness.outputs.collect == 'true'
         run: python -m unittest discover -s tests -p 'test_mandarake_daily.py' -v
 
       - name: Test date and source lifecycle
+        if: steps.freshness.outputs.collect == 'true'
         run: python -m unittest discover -s tests -p 'test_dates_sources.py' -v
 
       - name: Collect
+        if: steps.freshness.outputs.collect == 'true'
         env:
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
         run: python collector_v26.py
 
       - name: Commit updated feed
+        id: commit
+        if: steps.freshness.outputs.collect == 'true'
         run: |
           if git diff --quiet -- data/items.json; then
             echo "No feed changes"
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git config user.name "sign-checker-bot"
@@ -89,3 +125,13 @@ jobs:
           git fetch origin main
           git rebase origin/main
           git push origin HEAD:main
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: collect
+    if: needs.collect.outputs.publish == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
