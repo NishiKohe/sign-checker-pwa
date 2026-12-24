@@ -124,6 +124,61 @@ def parse_watch(spec, previous_payload, now):
     }
 
 
+FALLBACK_ROOTS = {
+    "melonbooks": "https://www.melonbooks.co.jp/",
+    "animate": "https://www.animate.co.jp/",
+    "gamers": "https://www.gamers.co.jp/",
+}
+
+
+def discover_candidates(root):
+    from urllib.parse import urlsplit, urldefrag
+    host = urlsplit(root).hostname
+    queue, seen, hits, errors = [root], set(), {}, []
+    fetched = 0
+    while queue and len(seen) < 4:
+        url = queue.pop(0)
+        if url in seen:
+            continue
+        seen.add(url)
+        try:
+            response = requests.get(url, headers=UA, timeout=(4, 8), allow_redirects=False)
+            response.raise_for_status()
+            if response.status_code != 200:
+                raise ValueError(str(response.status_code))
+            soup = BeautifulSoup(response.content, "html.parser")
+            if not soup.select_one("a[href]"):
+                raise ValueError("no links")
+            fetched += 1
+            for a in soup.select("a[href]"):
+                link = urldefrag(urljoin(url, a["href"]))[0]
+                parsed = urlsplit(link)
+                if parsed.scheme != "https" or parsed.netloc != host:
+                    continue
+                label = tidy(" ".join([a.get_text(" ", strip=True), a.get("title", "")] +
+                                      [img.get("alt", "") for img in a.select("img")]))
+                if re.search("サイン会|サイン本|直筆|在廊|サイン色紙", label):
+                    hits[link] = label[:200]
+                elif url == root and re.search("イベント|フェア|お知らせ", label):
+                    if link not in queue and link not in seen:
+                        queue.append(link)
+        except Exception as exc:
+            errors.append(f"{url}: {type(exc).__name__} {str(exc)[:100]}")
+    return {"pages": fetched, "errors": errors,
+            "candidates": [{"url": k, "title": v} for k, v in list(hits.items())[:30]]}
+
+
+def audit_sources(payload):
+    sources = payload.get("sources", {})
+    failed = {}
+    for key, root in FALLBACK_ROOTS.items():
+        status = sources.get(key) or {}
+        if not status.get("enabled") or not status.get("count"):
+            failed[key] = discover_candidates(root)
+            print(f"::warning::Check {key}, fallback candidates: {len(failed[key]['candidates'])}")
+    payload["collection_health"] = {"needs_review": failed}
+
+
 def main():
     previous_payload = {}
     if OUT.exists():
@@ -138,6 +193,8 @@ def main():
     errors, focused = [], []
 
     for spec in WATCH_PAGES:
+        if spec.get("event_start", "")[:10] and spec["event_start"][:10] < now.date().isoformat():
+            continue
         try:
             item = parse_watch(spec, previous_payload, now)
             if item:
@@ -159,7 +216,7 @@ def main():
         "enabled": True,
         "count": len(focused),
         "active_count": len(focused),
-        "watch_pages": [s["url"] for s in WATCH_PAGES],
+        "watch_pages": [s["url"] for s in WATCH_PAGES if s.get("event_start", "9999")[:10] >= now.date().isoformat()],
         "errors": errors,
         "parser_version": 26,
         "mode": "official_announcement_to_livepocket",
@@ -170,6 +227,8 @@ def main():
     )
     payload["count"] = len(payload["items"])
     payload["new_count"] = sum("新着" in (x.get("tags") or []) for x in payload["items"])
+    audit_sources(payload)
+    payload = {"collection_health": payload["collection_health"], **payload}
     payload["schema_version"] = 26
     payload["feed_policy"] = str(payload.get("feed_policy") or "") + "_official_livepocket_watch"
     OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
