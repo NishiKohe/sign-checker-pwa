@@ -189,14 +189,23 @@ PLATFORMS = ("booth.pm", "base.shop", "thebase.in", "stores.jp", "fanbox.cc",
              "fantia.jp", "ci-en.dlsite.com", "pixiv.net", "livepocket.jp", "x.com")
 
 
-def wani_scan(previous, now):
+PUBLISHERS = {
+    "コアマガジン": {"booth": "https://coremaga-goods.booth.pm/items",
+                  "hotmilk_booth": "https://comic-hotmilk.booth.pm/items",
+                  "store": "https://shop.cmz.jp/", "editor": "https://r18.cmz.jp/"},
+    "クロエ出版・真激": {"booth": "https://kuroeshop.booth.pm/items", "editor": "https://shingeki.jp/"},
+    "キルタイムコミュニケーション": {"publisher": "https://www.ktcom.jp/index2.htm"},
+}
+
+
+def publisher_scan(previous, now, roots=WANI):
     from urllib.parse import urlsplit, urldefrag
     stamp = now.isoformat()
-    state = {"x": "https://x.com/wanimagazine", "checks": {},
+    state = {"roots": roots, "x": "https://x.com/wanimagazine" if roots is WANI else None, "checks": {},
              "changes": list(previous.get("changes", [])),
              "links": dict(previous.get("links", {})),
              "snapshot": dict(previous.get("snapshot", {}))}
-    for key, root in WANI.items():
+    for key, root in roots.items():
         try:
             r = requests.get(root, headers=UA, timeout=(4, 10))
             r.raise_for_status()
@@ -209,20 +218,20 @@ def wani_scan(previous, now):
                     continue
                 label = tidy(" ".join([a.get_text(" ", strip=True), a.get("title") or ""] +
                                       [i.get("alt") or "" for i in a.select("img")]))[:240]
-                if any(u.hostname == h or u.hostname.endswith("." + h) for h in PLATFORMS):
+                if any(u.hostname == h or u.hostname.endswith("." + h) for h in (*PLATFORMS, "twitter.com")):
                     if not re.search(r"/(intent|share|login|signup)(/|$)", u.path):
                         state["links"][url.split("?")[0]] = key
-                if key == "booth":
+                if key.endswith("booth"):
                     m = re.fullmatch(r"/(?:ja/)?items/([0-9]+)/?", u.path)
-                    if not m or u.hostname not in ("wanimaga.booth.pm", "booth.pm"):
+                    if not m or u.hostname not in (urlsplit(root).hostname, "booth.pm"):
                         continue
-                    url = WANI["booth"] + "/" + m[1]
+                    url = root + "/" + m[1]
                 elif not re.search("直筆|サイン|色紙|在廊|追加枠|再販", label):
                     continue
                 if len(label) >= len(found.get(url, "")):
                     found[url] = label
-            if not soup.select_one("a[href]") or (key == "booth" and not found):
-                raise ValueError("listing unavailable or empty")
+            if not soup.select_one("a[href]") or (key.endswith("booth") and not found):
+                raise ValueError(f"no listing: HTTP {r.status_code}, anchors={len(soup.select('a[href]'))}, bytes={len(r.content)}")
             old = state["snapshot"].get(key)
             if old is not None:
                 for url, title in found.items():
@@ -233,9 +242,11 @@ def wani_scan(previous, now):
             state["checks"][key] = dict(count=len(found), baseline=old is None)
         except Exception as exc:
             state["checks"][key] = {"error": str(exc)[:140]}
-            print(f"::warning::Wani {key} unavailable")
+            print(f"::warning::{root} unavailable")
     state["changes"] = state["changes"][-80:]
-    state["links"] = dict(list(state["links"].items())[-100:])
+    state["links"] = dict([(url, src) for url, src in state["links"].items()
+                           if urlsplit(url).hostname not in ("booth.pm", "manage.booth.pm")
+                           and not re.search(r"/(sign_in|carts|conversations|settings|guide|about|booth_pm)(/|$)", url)][-100:])
     return state
 
 
@@ -290,7 +301,11 @@ def main():
     audit_sources(payload)
     payload = {"collection_health": payload["collection_health"], **payload}
     payload.pop("wani_watch", None)
-    payload = {"wani_watch": wani_scan(previous_payload.get("wani_watch", {}), now), **payload}
+    payload = {"wani_watch": publisher_scan(previous_payload.get("wani_watch", {}), now), **payload}
+    payload.pop("publisher_watch", None)
+    watches = {name: publisher_scan(previous_payload.get("publisher_watch", {}).get(name, {}), now, roots)
+               for name, roots in PUBLISHERS.items()}
+    payload = {"publisher_watch": watches, **payload}
     payload["schema_version"] = 26
     payload["feed_policy"] = str(payload.get("feed_policy") or "") + "_official_livepocket_watch"
     OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
