@@ -179,6 +179,66 @@ def audit_sources(payload):
     payload["collection_health"] = {"needs_review": failed}
 
 
+WANI = {
+    "booth": "https://wanimaga.booth.pm/items",
+    "store": "https://store.wani.com/",
+    "publisher": "https://wanimagazine.com/",
+    "gallery": "https://space-caiman.com/",
+}
+PLATFORMS = ("booth.pm", "base.shop", "thebase.in", "stores.jp", "fanbox.cc",
+             "fantia.jp", "ci-en.dlsite.com", "pixiv.net", "livepocket.jp", "x.com")
+
+
+def wani_scan(previous, now):
+    from urllib.parse import urlsplit, urldefrag
+    stamp = now.isoformat()
+    state = {"x": "https://x.com/wanimagazine", "checks": {},
+             "changes": list(previous.get("changes", [])),
+             "links": dict(previous.get("links", {})),
+             "snapshot": dict(previous.get("snapshot", {}))}
+    for key, root in WANI.items():
+        try:
+            r = requests.get(root, headers=UA, timeout=(4, 10))
+            r.raise_for_status()
+            soup = BeautifulSoup(r.content, "html.parser")
+            found = {}
+            for a in soup.select("a[href]"):
+                url = urldefrag(urljoin(r.url, a["href"]))[0]
+                u = urlsplit(url)
+                if u.scheme != "https" or not u.hostname or u.username or u.password:
+                    continue
+                label = tidy(" ".join([a.get_text(" ", strip=True), a.get("title") or ""] +
+                                      [i.get("alt") or "" for i in a.select("img")]))[:240]
+                if any(u.hostname == h or u.hostname.endswith("." + h) for h in PLATFORMS):
+                    if not re.search(r"/(intent|share|login|signup)(/|$)", u.path):
+                        state["links"][url.split("?")[0]] = key
+                if key == "booth":
+                    m = re.fullmatch(r"/(?:ja/)?items/([0-9]+)/?", u.path)
+                    if not m or u.hostname not in ("wanimaga.booth.pm", "booth.pm"):
+                        continue
+                    url = WANI["booth"] + "/" + m[1]
+                elif not re.search("直筆|サイン|色紙|在廊|追加枠|再販", label):
+                    continue
+                if len(label) >= len(found.get(url, "")):
+                    found[url] = label
+            if not soup.select_one("a[href]") or (key == "booth" and not found):
+                raise ValueError("listing unavailable or empty")
+            old = state["snapshot"].get(key)
+            if old is not None:
+                for url, title in found.items():
+                    if old.get(url) != title:
+                        state["changes"].append(dict(at=stamp, source=key, url=url,
+                            title=title, kind="掲載文変更" if url in old else "一覧に追加"))
+            state["snapshot"][key] = found
+            state["checks"][key] = dict(count=len(found), baseline=old is None)
+        except Exception as exc:
+            state["checks"][key] = {"error": str(exc)[:140]}
+            print(f"::warning::Wani {key} unavailable")
+    state["changes"] = state["changes"][-80:]
+    state["links"] = dict(list(state["links"].items())[-100:])
+    return state
+
+
 def main():
     previous_payload = {}
     if OUT.exists():
@@ -229,6 +289,8 @@ def main():
     payload["new_count"] = sum("新着" in (x.get("tags") or []) for x in payload["items"])
     audit_sources(payload)
     payload = {"collection_health": payload["collection_health"], **payload}
+    payload.pop("wani_watch", None)
+    payload = {"wani_watch": wani_scan(previous_payload.get("wani_watch", {}), now), **payload}
     payload["schema_version"] = 26
     payload["feed_policy"] = str(payload.get("feed_policy") or "") + "_official_livepocket_watch"
     OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
