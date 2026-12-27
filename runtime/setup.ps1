@@ -6,7 +6,7 @@ $task = 'SignChecker-LocalCollector'
 $src = Split-Path $PSScriptRoot -Parent
 if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { throw 'Task already installed. Remove it with runtime/remove.ps1 before upgrading.' }
 New-Item -ItemType Directory -Force -Path $app,$state,"$app\data" | Out-Null
-Copy-Item "$src\collector*.py","$src\requirements.txt","$PSScriptRoot\worker.py","$PSScriptRoot\test_worker.py" -Destination $app -Force
+Copy-Item "$src\collector*.py","$src\requirements.txt","$PSScriptRoot\worker.py","$PSScriptRoot\test_worker.py","$PSScriptRoot\xstream.py","$PSScriptRoot\test_xstream.py" -Destination $app -Force
 Copy-Item "$src\config" -Destination $app -Recurse -Force
 Copy-Item "$src\data\items.json" "$app\seed.json" -Force
 if (Get-Command py.exe -ErrorAction SilentlyContinue) { & py.exe -3.12 -m venv "$base\venv" }
@@ -15,7 +15,7 @@ if ($LASTEXITCODE) { throw 'Python 3.12 required' }
 $python = "$base\venv\Scripts\python.exe"
 & $python -m pip install -r "$app\requirements.txt"
 if ($LASTEXITCODE) { throw 'Dependency install failed' }
-& $python "$app\test_worker.py"
+& $python -m unittest discover -s "$app"
 if ($LASTEXITCODE) { throw 'Self-test failed' }
 Push-Location $app
 try {

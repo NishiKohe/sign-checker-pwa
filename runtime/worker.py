@@ -1,5 +1,7 @@
 """Single-writer shadow collector. Never writes to the deployed Pages feed."""
 import argparse
+import threading
+import xstream
 import json
 import os
 import sqlite3
@@ -54,8 +56,7 @@ def ingest(db, feed):
             body = json.dumps({k: item.get(k) for k in FIELDS}, ensure_ascii=False)
             old = db.execute('SELECT body FROM items WHERE id=?', (ident,)).fetchone()
             if prev and (not old or old[0] != body):
-                db.execute('INSERT INTO outbox(at,id,kind,body) VALUES(?,?,?,?)',
-                           (now, ident, 'changed' if old else 'new', body))
+                xstream.enqueue(db, now, ident, 'changed' if old else 'new', body)
             db.execute('INSERT OR REPLACE INTO items VALUES(?,?)', (ident, body))
         db.execute('INSERT OR REPLACE INTO current_feed VALUES(1,?,?)',
                    (stamp.timestamp(), json.dumps(feed, ensure_ascii=False)))
@@ -75,7 +76,7 @@ def tick(db, root):
     output = Path('data/items.json')
     previous = db.execute('SELECT payload FROM current_feed').fetchone()
     output.write_text(previous[0] if previous else Path('seed.json' if Path('seed.json').exists() else output).read_text(encoding='utf8'), encoding='utf8')
-    subprocess.run([sys.executable, 'collector_v26.py'], check=True, timeout=3000)
+    subprocess.run([sys.executable, 'collector_v26.py'], check=True, timeout=3000, env={k:v for k,v in os.environ.items() if k != 'SIGN_X_TOKEN'})
     ingest(db, json.loads(output.read_text(encoding='utf8')))
     report(root, db.execute('SELECT * FROM runs ORDER BY rowid DESC LIMIT 1').fetchone())
 
@@ -95,6 +96,8 @@ def main():
         row = db.execute('SELECT * FROM runs ORDER BY rowid DESC LIMIT 1').fetchone()
         print(row)
         return int(not row or row[1] == 'failed' or time.time()-row[0] > 5400)
+    if not args.once and os.getenv('SIGN_X_ENABLED') == '1':
+        threading.Thread(target=xstream.run, args=(root,), daemon=True).start()
     interval = max(900, int(os.environ.get('INTERVAL_SECONDS', '1800')))
     while True:
         start = time.monotonic()
@@ -115,3 +118,4 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
+

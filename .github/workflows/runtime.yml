@@ -16,7 +16,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - run: python -c "import collector_v26"
-      - run: python runtime/test_worker.py
+      - run: python -m unittest discover -s runtime -v
       - shell: powershell
         run: |
           Get-ChildItem runtime/*.ps1 | ForEach-Object {

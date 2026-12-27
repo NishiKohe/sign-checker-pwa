@@ -1,15 +1,20 @@
 # Sign Checker 並行運転
-WindowsはPython 3.12を導入し、展開したリポジトリのruntimeでPowerShellから .\setup.ps1 を実行。ログオン時に起動し、初回は直ちに収集する。%LOCALAPPDATA%\SignChecker\state\status.txt で最終結果を確認。停止と登録解除は .\remove.ps1 で行い、DBは保持する。更新時は解除後に新しい版で再登録。以下はDocker利用時のみ。
+WindowsはPython 3.12を導入し、展開したリポジトリのruntimeでPowerShellから .\setup.ps1 を実行。ログオン時に起動し、初回は直ちに収集する。%LOCALAPPDATA%\SignChecker\state\status.txt で最終結果を確認。停止と登録解除は .\remove.ps1 で行い、DBは保持する。更新時は解除後に新しい版で再登録。
+## Xの受信（初期状態は無効）
 
-リポジトリ直下で実行。既存のPagesとActionsは独立して動く。永続ボリュームは1プロセス専用でUID 10001が書き込めるようにする。
+専用X開発アプリと利用可能なAPIクレジットが必要。費用上限を先に設定する。Windowsのユーザー環境変数 SIGN_X_TOKEN に専用Bearer Tokenを設定。共有PCでは他プロセスからの読み取りに注意。GitHubやチャットには貼らない。新しいPowerShellで次を実行する。
 
-```sh
-python runtime/test_worker.py
-docker build -t sign-worker -f runtime/Dockerfile .
-docker run -d --name sign-worker --restart unless-stopped -v sign-state:/state sign-worker
-docker exec sign-worker python worker.py --health
-docker logs --tail 30 sign-worker
-docker stop sign-worker
+```powershell
+cd "$env:LOCALAPPDATA\SignChecker\worker"
+& ..\venv\Scripts\python.exe xstream.py
 ```
 
-初回成功は基準データのみ。以降は30分間隔を目標に全体を逐次収集し、失敗時は10分後に再試行。INTERVAL_SECONDSの下限は900秒。/state/radar.sqlite に最新フィード、案件、90日分の実行履歴、未配信の差分候補を保存。チェック結果 degraded は部分取得、failed は収集失敗。最終成功から90分超または直近失敗でヘルスチェック異常。Docker単体では異常通知は送られない。outbox は精査前の候補で外部配信はしない。Xストリーム、Web公開、メール送信は別系統。ボリュームを削除すると履歴が消える。
+表示された3条件に同意した場合のみ、次で不足分をXに追加。既存の別ルールがある場合は中止する。
+
+```powershell
+& ..\venv\Scripts\python.exe xstream.py --register
+```
+
+Rules verified を確認してからユーザー環境変数 SIGN_X_ENABLED を 1 に設定して再ログオン。停止は0にしてタスクを停止し再ログオン。登録したルールはX側に残る。state内のx-status.txtに接続時刻またはエラーを記録。401/402/403は設定と残高を確認後再起動。切断中の投稿の自動回収は未対応。
+
+SQLite outboxに投稿リンク・判定・外部リンクを保存。投稿本文は保存しない。通常の新着は1時間以内の他経路の同一URLを照合する。追加枠や先着は取りこぼし防止を優先し重複する場合がある。通知は未配信。
