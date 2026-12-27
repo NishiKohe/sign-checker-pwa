@@ -34,7 +34,9 @@ public class Main extends Activity {
   ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(0xfff3f7f6);
   scroll.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(0,i.getSystemWindowInsetTop(),0,i.getSystemWindowInsetBottom());return i;});
   page=new LinearLayout(this);page.setOrientation(1);page.setPadding(dp(20),dp(18),dp(20),dp(36));scroll.addView(page);setContentView(scroll);
-  label("SIGN CHECKER    /    01",14,green).setTypeface(Typeface.DEFAULT_BOLD);
+  label("SIGN CHECKER    /    02",14,green).setTypeface(Typeface.DEFAULT_BOLD);
+  button("エゴサ・保存検索",()->startActivity(new Intent(this,Explore.class)));
+  button("Web版の新着を見る",()->startActivity(new Intent(this,Explore.class).putExtra("web",true)));
   label("速報の設定",28,ink).setTypeface(Typeface.DEFAULT_BOLD);
   status=label("",15,green);
   label("選んだアプリから届いた通知だけを判定。Androidの通知アクセス権は他アプリにも及びます。該当した本文は端末内に最大100件保存。DMなどが混ざる可能性があります。",14,ink);
