@@ -230,7 +230,15 @@ def publisher_scan(previous, now, roots=WANI):
                     continue
                 if len(label) >= len(found.get(url, "")):
                     found[url] = label
-            if not soup.select_one("a[href]") or (key.endswith("booth") and not found):
+            if key.endswith("booth") and urlsplit(r.url).hostname == urlsplit(root).hostname:
+                for card in soup.select("[data-item-id]"):
+                    item_id = card.get("data-item-id", "")
+                    if re.fullmatch(r"[0-9]+", item_id):
+                        target = root + "/" + item_id
+                        title = tidy(card.get("data-item-name") or card.get_text(" ", strip=True))
+                        if title:
+                            found[target] = title[:240]
+            if not found and (key.endswith("booth") or not soup.select_one("a[href]")):
                 raise ValueError(f"no listing: HTTP {r.status_code}, anchors={len(soup.select('a[href]'))}, bytes={len(r.content)}")
             old = state["snapshot"].get(key)
             if old is not None:
@@ -239,9 +247,9 @@ def publisher_scan(previous, now, roots=WANI):
                         state["changes"].append(dict(at=stamp, source=key, url=url,
                             title=title, kind="掲載文変更" if url in old else "一覧に追加"))
             state["snapshot"][key] = found
-            state["checks"][key] = dict(count=len(found), baseline=old is None)
+            state["checks"][key] = dict(count=len(found), baseline=old is None, last_ok=stamp)
         except Exception as exc:
-            state["checks"][key] = {"error": str(exc)[:140]}
+            state["checks"][key] = {"error": str(exc)[:140], "last_ok": previous.get("checks", {}).get(key, {}).get("last_ok")}
             print(f"::warning::{root} unavailable")
     state["changes"] = state["changes"][-80:]
     state["links"] = dict([(url, src) for url, src in state["links"].items()
