@@ -135,3 +135,51 @@ jobs:
       pages: write
       id-token: write
     uses: ./.github/workflows/pages.yml
+
+  coverage:
+    needs: collect
+    if: needs.collect.outputs.publish == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify source coverage independently of publication
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from datetime import datetime, timezone
+          data = json.loads(Path("data/items.json").read_text())
+          age = (datetime.now(timezone.utc) - datetime.fromisoformat(data["generated_at"])).total_seconds()/60
+          issues, zeros = [], []
+          if not 0 <= age <= 90:
+              issues.append("Feed timestamp outside 90 minute window")
+          groups = dict(data.get("publisher_watch", {}))
+          groups["ワニマガ"] = data.get("wani_watch", {})
+          total = 0
+          for name, group in groups.items():
+              for key, row in group.get("checks", {}).items():
+                  total += 1
+                  if row.get("error"):
+                      issues.append(f"{name}/{key}: listing unavailable")
+                  elif not row.get("count"):
+                      zeros.append(f"{name}/{key}")
+          if total < 11:
+              issues.append("Incomplete publisher checks")
+          for key in ("melonbooks", "animate", "gamers", "shosen", "ogaki"):
+              row = data.get("sources", {}).get(key, {})
+              if not row.get("enabled") or not row.get("count"):
+                  issues.append(f"{key}: no confirmed coverage")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+              print(f"### 監視結果　更新から{age:.0f}分・出版社{total}経路", file=out)
+              print("抽出0件（要確認） " + ", ".join(zeros), file=out)
+              for message in issues:
+                  print("- " + message, file=out)
+                  print("::error::" + message)
+          if issues:
+              raise SystemExit(1)
+          PY
