@@ -1,0 +1,24 @@
+name: Windows worker test
+on:
+  push:
+    paths: ['runtime/**', '.github/workflows/runtime.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -c "import collector_v26"
+      - run: python runtime/test_worker.py
+      - shell: powershell
+        run: |
+          Get-ChildItem runtime/*.ps1 | ForEach-Object {
+            [void][scriptblock]::Create((Get-Content $_.FullName -Raw))
+          }
