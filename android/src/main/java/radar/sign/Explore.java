@@ -68,6 +68,35 @@ public class Explore extends Activity {
   text(page,"検索ボタンで指定先に検索語を送ります。自動巡回は行いません。Yahoo!の新着通知は公式アプリで別途登録してください。",14);
   page.addView(list);showQueries();
  }
+ boolean loading, failed;
+ int failures(JSONObject group){
+  JSONObject checks=group==null?null:group.optJSONObject("checks");
+  if(checks==null)return 0;
+  int errors=0;
+  java.util.Iterator<String> keys=checks.keys();
+  while(keys.hasNext()){
+   JSONObject check=checks.optJSONObject(keys.next());
+   if(check!=null&&check.has("error"))errors++;
+  }
+  return errors;
+ }
+ String coverage(){
+  JSONObject health=feed.optJSONObject("collection_health");
+  JSONObject review=health==null?null:health.optJSONObject("needs_review");
+  JSONObject groups=feed.optJSONObject("publisher_watch");
+  if(review==null||groups==null||!feed.has("wani_watch"))return "取得状況を確認できません";
+  java.util.ArrayList<String> warnings=new java.util.ArrayList<>();
+  java.util.Iterator<String> names=review.keys();
+  while(names.hasNext()){
+   String name=names.next();
+   warnings.add(name.replace("melonbooks","メロンブックス").replace("animate","アニメイト").replace("gamers","ゲーマーズ"));
+  }
+  int errors=failures(feed.optJSONObject("wani_watch"));
+  names=groups.keys();
+  while(names.hasNext())errors+=failures(groups.optJSONObject(names.next()));
+  if(errors>0)warnings.add("出版社 "+errors+"経路");
+  return warnings.isEmpty()?"":"取得要確認　"+android.text.TextUtils.join("、",warnings);
+ }
  void display(){
   if(feed==null)return;
   list.removeAllViews();
@@ -90,9 +119,14 @@ public class Explore extends Activity {
    action(card,"掲載元を開く  ↗",()->open(url));
   }
   info.setText((stale?"更新遅延・日時要確認  ":"")+"収集 "+stamp+" JST  /  "+count+"件\n新着はWeb版の判定。残枠・締切は掲載元で確認してください。");
-  info.setTextColor(stale?0xffa44a14:0xff00685f);
+  String warning=coverage();
+  if(!warning.isEmpty())info.append("\n"+warning);
+  if(failed)info.append("\n更新失敗。前回の結果を表示中");
+  info.setTextColor(stale||failed||!warning.isEmpty()?0xffa44a14:0xff00685f);
  }
  void load(){
+  if(loading)return;
+  loading=true;
   info.setText("Web版から取得中…");
   new Thread(()->{
    HttpURLConnection c=null;
@@ -107,8 +141,8 @@ public class Explore extends Activity {
     }
     JSONObject data=new JSONObject(b.toString("UTF-8"));
     if(data.getJSONArray("items").length()!=data.getInt("count"))throw new IOException();
-    runOnUiThread(()->{if(!isDestroyed()){feed=data;display();}});
-   }catch(Exception e){runOnUiThread(()->info.setText("取得失敗。表示中の一覧は更新されていません。"));}
+    runOnUiThread(()->{if(!isDestroyed()){loading=false;failed=false;feed=data;display();}});
+   }catch(Exception e){runOnUiThread(()->{loading=false;failed=true;if(feed==null)info.setText("取得失敗。更新を押して再試行してください。");else display();});}
    finally{if(c!=null)c.disconnect();}
   }).start();
  }
